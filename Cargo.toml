@@ -3,7 +3,7 @@ name = "xmip-core-authenticate-digest"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-repository = "https://github.com/IlleNilsson/xmip-core-authenticate-digest"
+repository = "https://github.com/xmip-io/xmip-core-authenticate-digest"
 description = "Authenticate by HTTP Digest: verifies an RFC 7616 response against the stored HA1 for the realm and a nonce this node issued. A xmip-core-authenticate technology."
 publish.workspace = true
 
