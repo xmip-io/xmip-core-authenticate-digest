@@ -35,7 +35,20 @@ use context::Verified;
 use context::property::{HTTP_METHOD, HTTP_URI};
 use identify::Presented;
 use identify::evidence::{self, DIGEST_RESPONSE};
-use xcore::{Mechanism, mechanism};
+use xcore::{Assurance, IdentityClass, Layer, Mechanism};
+
+/// The mechanism this module implements, declared here: a password both
+/// sides hold, proved by a response to a nonce (RFC 7616).
+#[must_use]
+pub fn mechanism() -> Mechanism {
+    Mechanism::declare(
+        env!("CARGO_PKG_NAME"),
+        "digest",
+        IdentityClass::SharedSecret,
+        Layer::Transport,
+        Assurance::Authenticates,
+    )
+}
 
 /// Verifies a `username` claim with a `digest.response` proof, for one realm.
 pub struct DigestAuthenticator {
@@ -119,7 +132,7 @@ impl DigestAuthenticator {
 
 impl Authenticator for DigestAuthenticator {
     fn mechanism(&self) -> Mechanism {
-        mechanism::digest()
+        crate::mechanism()
     }
 
     fn verify(&self, presented: &Presented) -> Result<Verified, AuthenticateError> {
@@ -177,6 +190,7 @@ impl Authenticator for DigestAuthenticator {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use authenticate::mechanism;
     use authenticate::store::SHA_256;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicI64, Ordering};
