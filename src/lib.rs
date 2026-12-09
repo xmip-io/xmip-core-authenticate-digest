@@ -1,4 +1,13 @@
 #![forbid(unsafe_code)]
+#![cfg_attr(
+    not(test),
+    warn(
+        clippy::arithmetic_side_effects,
+        clippy::indexing_slicing,
+        reason = "reads the Digest response and nonce a Party sent: a count or offset that \
+                  does not fit is refused, never a panic; the tests index what they wrote"
+    )
+)]
 
 //! Authenticate by HTTP Digest: a response against the stored `HA1` for the
 //! realm and a nonce this node issued.
@@ -34,7 +43,7 @@ use codec::constant_time;
 use context::Verified;
 use context::property::{HTTP_METHOD, HTTP_URI};
 use identify::Presented;
-use identify::evidence::{self, DIGEST_RESPONSE};
+use identify::evidence::DIGEST_RESPONSE;
 use xcore::{Assurance, IdentityClass, Layer, Mechanism};
 
 /// The mechanism this module implements, declared here: a password both
@@ -128,12 +137,12 @@ impl DigestAuthenticator {
 
 impl Authenticator for DigestAuthenticator {
     fn mechanism(&self) -> Mechanism {
-        crate::mechanism()
+        mechanism()
     }
 
     fn verify(&self, presented: &Presented) -> Result<Verified, AuthenticateError> {
         authenticate::account::user_claim(presented, &self.mechanism())?;
-        let list = presented.proof(evidence::DIGEST_RESPONSE).ok_or_else(|| {
+        let list = presented.proof(DIGEST_RESPONSE).ok_or_else(|| {
             AuthenticateError::new(format!(
                 "no '{DIGEST_RESPONSE}' proof was presented with the username '{}'",
                 presented.value
@@ -188,6 +197,7 @@ mod tests {
     use super::*;
     use authenticate::mechanism;
     use authenticate::store::SHA_256;
+    use std::assert_matches;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicI64, Ordering};
 
@@ -221,7 +231,7 @@ mod tests {
     fn claim(list: &str) -> Presented {
         Presented::passed(mechanism::username(), "alice")
             .with_evidence(HTTP_METHOD, "POST")
-            .with_proof(evidence::DIGEST_RESPONSE, list)
+            .with_proof(DIGEST_RESPONSE, list)
     }
 
     #[test]
@@ -239,7 +249,7 @@ mod tests {
             );
         }
         assert_eq!(verifier.mechanism().name(), "digest");
-        assert!(verifier.store().ha1("alice", REALM, SHA_256).is_some());
+        assert_matches!(verifier.store().ha1("alice", REALM, SHA_256), Some(_));
     }
 
     #[test]
@@ -263,7 +273,7 @@ mod tests {
         );
         let unknown = Presented::passed(mechanism::username(), "mallory")
             .with_evidence(HTTP_METHOD, "POST")
-            .with_proof(evidence::DIGEST_RESPONSE, wrong.replace("alice", "mallory"));
+            .with_proof(DIGEST_RESPONSE, wrong.replace("alice", "mallory"));
         assert_eq!(
             verifier
                 .verify(&unknown)
@@ -339,7 +349,7 @@ mod tests {
 
         let bob = Presented::passed(mechanism::username(), "bob")
             .with_evidence(HTTP_METHOD, "POST")
-            .with_proof(evidence::DIGEST_RESPONSE, list.as_str());
+            .with_proof(DIGEST_RESPONSE, list.as_str());
         let failure = verifier
             .verify(&bob)
             .expect_err("the claim should be refused");
@@ -366,8 +376,7 @@ mod tests {
     #[test]
     fn the_method_comes_from_evidence_or_configuration_and_is_asked_for_by_name() {
         let bare = |list: &str| {
-            Presented::passed(mechanism::username(), "alice")
-                .with_proof(evidence::DIGEST_RESPONSE, list)
+            Presented::passed(mechanism::username(), "alice").with_proof(DIGEST_RESPONSE, list)
         };
         let verifier = verifier();
         let nonce = verifier.issue_nonce();

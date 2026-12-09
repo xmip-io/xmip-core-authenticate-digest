@@ -9,10 +9,9 @@
 //! `H(username:realm:password)` — or, for a `-sess` algorithm,
 //! `H(that:nonce:cnonce)`.
 
-use std::borrow::Cow;
-
 use authenticate::AuthenticateError;
 use authenticate::store::{MD5, SHA_256};
+use authenticate::zeroed::{self, Zeroizing};
 use codec::digest::sha256;
 use codec::hex;
 use identify::authorization;
@@ -80,10 +79,12 @@ impl Algorithm {
     }
 
     /// `HA1` for a password: `H(username:realm:password)`, what an operator
-    /// enrolls in the credential store for this algorithm.
+    /// enrolls in the credential store for this algorithm. It proves a
+    /// response as well as the password does, so it is zeroed as it is
+    /// dropped, and so is the text it hashes.
     #[must_use]
-    pub fn ha1(self, username: &str, realm: &str, password: &str) -> String {
-        self.hash(&format!("{username}:{realm}:{password}"))
+    pub fn ha1(self, username: &str, realm: &str, password: &str) -> Zeroizing<String> {
+        Zeroizing::new(self.hash(&zeroed::joined(&[username, realm, password])))
     }
 }
 
@@ -99,6 +100,11 @@ pub struct Response {
     /// The request target the client hashed.
     pub uri: String,
     /// The hash the client sent, lower-cased.
+    #[expect(
+        clippy::struct_field_names,
+        reason = "RFC 7616 names the parameter `response`, and every field here keeps its \
+                  parameter's name"
+    )]
     pub response: String,
     /// The hash it was computed with.
     pub algorithm: Algorithm,
@@ -158,8 +164,10 @@ impl Response {
             }
         }
         let nc = required("nc")?;
-        let count = u32::from_str_radix(&nc, 16).map_err(|_| {
-            AuthenticateError::new(format!("the Digest nonce count '{nc}' is not hexadecimal"))
+        let count = u32::from_str_radix(&nc, 16).map_err(|cause| {
+            AuthenticateError::new(format!(
+                "the Digest nonce count '{nc}' is not hexadecimal: {cause}"
+            ))
         })?;
 
         Ok(Self {
@@ -176,20 +184,28 @@ impl Response {
     }
 
     /// The response a client holding the password behind `ha1` sends for
-    /// `method`.
+    /// `method`. Every text holding `HA1`, and a session's own `HA1`, is
+    /// zeroed as it is dropped.
     #[must_use]
     pub fn expected(&self, ha1: &str, method: &str) -> String {
         let algorithm = self.algorithm;
+        let session;
         let ha1 = if algorithm.session() {
-            Cow::Owned(algorithm.hash(&format!("{ha1}:{}:{}", self.nonce, self.cnonce)))
+            let joined = zeroed::joined(&[ha1, &self.nonce, &self.cnonce]);
+            session = Zeroizing::new(algorithm.hash(&joined));
+            session.as_str()
         } else {
-            Cow::Borrowed(ha1)
+            ha1
         };
-        let ha2 = algorithm.hash(&format!("{method}:{}", self.uri));
-        algorithm.hash(&format!(
-            "{ha1}:{}:{}:{}:auth:{ha2}",
-            self.nonce, self.nc, self.cnonce
-        ))
+        let ha2 = algorithm.hash(&zeroed::joined(&[method, &self.uri]));
+        algorithm.hash(&zeroed::joined(&[
+            ha1,
+            &self.nonce,
+            &self.nc,
+            &self.cnonce,
+            "auth",
+            &ha2,
+        ]))
     }
 }
 
@@ -265,7 +281,7 @@ mod tests {
                       cnonce="c", nc=00000001, qop=auth, algorithm=SHA-256-sess"#;
         let read = Response::parse(list).expect("the response should read");
         let ha1 = Algorithm::Sha256Sess.ha1("u", "r", "p");
-        let session = Algorithm::Sha256.hash(&format!("{ha1}:n:c"));
+        let session = Algorithm::Sha256.hash(&format!("{}:n:c", ha1.as_str()));
         let ha2 = Algorithm::Sha256.hash("GET:/");
         assert_eq!(
             read.expected(&ha1, "GET"),

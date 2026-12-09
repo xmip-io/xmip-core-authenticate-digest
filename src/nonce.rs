@@ -73,17 +73,23 @@ impl Nonces {
                 "the nonce is not one this node issued, or it has been forgotten",
             ));
         };
-        if now.saturating_sub(*issued) >= self.lifetime {
+        let issued = *issued;
+        let fresh = now.saturating_sub(issued) < self.lifetime;
+        let climbs = count > *spent;
+        if fresh && climbs {
+            *spent = count;
+        }
+        drop(book);
+        if !fresh {
             return Err(AuthenticateError::new(format!(
                 "the nonce is stale: it was issued at {issued} and it is {now}"
             )));
         }
-        if count <= *spent {
+        if !climbs {
             return Err(AuthenticateError::new(format!(
                 "the nonce count {count} has been spent already: a replay"
             )));
         }
-        *spent = count;
         Ok(())
     }
 }
@@ -91,6 +97,7 @@ impl Nonces {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::assert_matches;
 
     #[test]
     fn a_count_climbs_and_never_repeats() {
@@ -106,8 +113,8 @@ mod tests {
             .spend(&nonce, 2, 1003)
             .expect_err("a count spent before should be refused as a replay");
         assert!(replay.message.contains("a replay"), "{}", replay.message);
-        assert!(nonces.spend(&nonce, 1, 1003).is_err());
-        assert!(nonces.spend(&nonce, 0, 1003).is_err());
+        assert_matches!(nonces.spend(&nonce, 1, 1003), Err(_));
+        assert_matches!(nonces.spend(&nonce, 0, 1003), Err(_));
         nonces
             .spend(&nonce, 7, 1004)
             .expect("a gap should be taken as a lost request, not a replay");
