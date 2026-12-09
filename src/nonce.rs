@@ -96,15 +96,21 @@ mod tests {
     fn a_count_climbs_and_never_repeats() {
         let nonces = Nonces::default();
         let nonce = nonces.issue(1000);
-        nonces.spend(&nonce, 1, 1001).expect("first");
-        nonces.spend(&nonce, 2, 1002).expect("second");
-        let replay = nonces.spend(&nonce, 2, 1003).expect_err("replay");
+        nonces
+            .spend(&nonce, 1, 1001)
+            .expect("the first count should be spent");
+        nonces
+            .spend(&nonce, 2, 1002)
+            .expect("a higher count should be spent");
+        let replay = nonces
+            .spend(&nonce, 2, 1003)
+            .expect_err("a count spent before should be refused as a replay");
         assert!(replay.message.contains("a replay"), "{}", replay.message);
         assert!(nonces.spend(&nonce, 1, 1003).is_err());
         assert!(nonces.spend(&nonce, 0, 1003).is_err());
         nonces
             .spend(&nonce, 7, 1004)
-            .expect("a gap is a lost request, not a replay");
+            .expect("a gap should be taken as a lost request, not a replay");
     }
 
     #[test]
@@ -112,17 +118,23 @@ mod tests {
         let nonces = Nonces::lasting(60);
         assert_eq!(nonces.lifetime(), 60);
         let nonce = nonces.issue(1000);
-        let stale = nonces.spend(&nonce, 1, 1060).expect_err("stale");
+        let stale = nonces
+            .spend(&nonce, 1, 1060)
+            .expect_err("a nonce past its lifetime should be stale");
         assert!(stale.message.contains("stale"), "{}", stale.message);
 
         let next = nonces.issue(1061);
         assert_ne!(nonce, next);
-        let forgotten = nonces.spend(&nonce, 1, 1061).expect_err("forgotten");
+        let forgotten = nonces
+            .spend(&nonce, 1, 1061)
+            .expect_err("a stale nonce should be forgotten once another is issued");
         assert!(
             forgotten.message.contains("not one this node issued"),
             "{}",
             forgotten.message
         );
-        nonces.spend(&next, 1, 1062).expect("fresh");
+        nonces
+            .spend(&next, 1, 1062)
+            .expect("a fresh nonce should be spent");
     }
 }

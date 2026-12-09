@@ -9,6 +9,8 @@
 //! `H(username:realm:password)` — or, for a `-sess` algorithm,
 //! `H(that:nonce:cnonce)`.
 
+use std::borrow::Cow;
+
 use authenticate::AuthenticateError;
 use authenticate::store::{MD5, SHA_256};
 use codec::digest::sha256;
@@ -30,15 +32,26 @@ pub enum Algorithm {
 }
 
 impl Algorithm {
-    /// The algorithm a response names; none named is MD5, as RFC 7616 says.
+    /// The algorithm a response names, in any case; none named is MD5, as
+    /// RFC 7616 says.
     #[must_use]
     pub fn named(name: &str) -> Option<Self> {
-        match name.to_ascii_uppercase().as_str() {
-            "" | "MD5" => Some(Self::Md5),
-            "MD5-SESS" => Some(Self::Md5Sess),
-            "SHA-256" => Some(Self::Sha256),
-            "SHA-256-SESS" => Some(Self::Sha256Sess),
-            _ => None,
+        if name.is_empty() {
+            return Some(Self::Md5);
+        }
+        [Self::Md5, Self::Md5Sess, Self::Sha256, Self::Sha256Sess]
+            .into_iter()
+            .find(|algorithm| algorithm.name().eq_ignore_ascii_case(name))
+    }
+
+    /// The name RFC 7616 section 3.3 gives it, as a challenge says it.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Md5 => "MD5",
+            Self::Md5Sess => "MD5-sess",
+            Self::Sha256 => "SHA-256",
+            Self::Sha256Sess => "SHA-256-sess",
         }
     }
 
@@ -168,9 +181,9 @@ impl Response {
     pub fn expected(&self, ha1: &str, method: &str) -> String {
         let algorithm = self.algorithm;
         let ha1 = if algorithm.session() {
-            algorithm.hash(&format!("{ha1}:{}:{}", self.nonce, self.cnonce))
+            Cow::Owned(algorithm.hash(&format!("{ha1}:{}:{}", self.nonce, self.cnonce)))
         } else {
-            ha1.to_string()
+            Cow::Borrowed(ha1)
         };
         let ha2 = algorithm.hash(&format!("{method}:{}", self.uri));
         algorithm.hash(&format!(
@@ -200,12 +213,12 @@ mod tests {
     #[test]
     fn the_response_is_rfc_7616s_by_its_published_examples() {
         let md5 = "8ca523f5e9506fed4657c9700eebdbec";
-        let read = Response::parse(&published("MD5", md5)).expect("read");
+        let read = Response::parse(&published("MD5", md5)).expect("the response should read");
         let ha1 = Algorithm::Md5.ha1("Mufasa", "http-auth@example.org", "Circle of Life");
         assert_eq!(read.expected(&ha1, "GET"), md5);
 
         let sha = "753927fa0e85d155564e2e272a28d1802ca10daf4496794697cf8db5856cb6c1";
-        let read = Response::parse(&published("SHA-256", sha)).expect("read");
+        let read = Response::parse(&published("SHA-256", sha)).expect("the response should read");
         let ha1 = Algorithm::Sha256.ha1("Mufasa", "http-auth@example.org", "Circle of Life");
         assert_eq!(read.expected(&ha1, "GET"), sha);
         assert_ne!(read.expected(&ha1, "POST"), sha);
@@ -217,7 +230,7 @@ mod tests {
             r#"username="a\"b", realm="x, y", nonce="n", uri="/q?a=1,2", response="AB",
                qop="auth", nc=0000000a, cnonce="c""#,
         )
-        .expect("read");
+        .expect("the response should read");
         assert_eq!(read.username, "a\"b");
         assert_eq!(read.realm, "x, y");
         assert_eq!(read.uri, "/q?a=1,2");
@@ -228,7 +241,11 @@ mod tests {
 
     #[test]
     fn what_this_node_does_not_verify_is_refused_by_name() {
-        let refused = |list: &str| Response::parse(list).expect_err("refused").message;
+        let refused = |list: &str| {
+            Response::parse(list)
+                .expect_err("a response this node does not verify should be refused")
+                .message
+        };
         let rest = r#"username="u", realm="r", nonce="n", uri="/", response="0", cnonce="c""#;
         assert!(refused(&format!("{rest}, nc=00000001")).contains("no 'qop'"));
         assert!(refused(&format!("{rest}, nc=00000001, qop=auth-int")).contains("'auth-int'"));
@@ -246,7 +263,7 @@ mod tests {
     fn a_session_algorithm_rehashes_ha1_with_both_nonces() {
         let list = r#"username="u", realm="r", nonce="n", uri="/", response="0",
                       cnonce="c", nc=00000001, qop=auth, algorithm=SHA-256-sess"#;
-        let read = Response::parse(list).expect("read");
+        let read = Response::parse(list).expect("the response should read");
         let ha1 = Algorithm::Sha256Sess.ha1("u", "r", "p");
         let session = Algorithm::Sha256.hash(&format!("{ha1}:n:c"));
         let ha2 = Algorithm::Sha256.hash("GET:/");
@@ -255,5 +272,23 @@ mod tests {
             Algorithm::Sha256.hash(&format!("{session}:n:00000001:c:auth:{ha2}"))
         );
         assert_eq!(Algorithm::Sha256Sess.store_name(), SHA_256);
+    }
+
+    #[test]
+    fn an_algorithm_is_named_in_any_case_and_none_named_is_md5() {
+        assert_eq!(Algorithm::named(""), Some(Algorithm::Md5));
+        assert_eq!(
+            Algorithm::named("sha-256-SESS"),
+            Some(Algorithm::Sha256Sess)
+        );
+        assert_eq!(Algorithm::named("SHA-512-256"), None);
+        for algorithm in [
+            Algorithm::Md5,
+            Algorithm::Md5Sess,
+            Algorithm::Sha256,
+            Algorithm::Sha256Sess,
+        ] {
+            assert_eq!(Algorithm::named(algorithm.name()), Some(algorithm));
+        }
     }
 }
