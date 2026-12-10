@@ -1,4 +1,13 @@
 #![forbid(unsafe_code)]
+#![cfg_attr(
+    not(test),
+    warn(
+        clippy::arithmetic_side_effects,
+        clippy::indexing_slicing,
+        reason = "reads the Digest response and nonce a Party sent: a count or offset that \
+                  does not fit is refused, never a panic; the tests index what they wrote"
+    )
+)]
 
 //! Authenticate by HTTP Digest: a response against the stored `HA1` for the
 //! realm and a nonce this node issued.
@@ -34,7 +43,7 @@ use codec::constant_time;
 use context::Verified;
 use context::property::{HTTP_METHOD, HTTP_URI};
 use identify::Presented;
-use identify::evidence::{self, DIGEST_RESPONSE};
+use identify::evidence::DIGEST_RESPONSE;
 use xcore::{Assurance, IdentityClass, Layer, Mechanism};
 
 /// The mechanism this module implements, declared here: a password both
@@ -51,6 +60,7 @@ pub fn mechanism() -> Mechanism {
 }
 
 /// Verifies a `username` claim with a `digest.response` proof, for one realm.
+#[derive(Debug)]
 pub struct DigestAuthenticator {
     store: CredentialStore,
     realm: String,
@@ -116,15 +126,10 @@ impl DigestAuthenticator {
     /// nonce, `qop="auth"` and `algorithm`.
     #[must_use]
     pub fn challenge(&self, algorithm: Algorithm) -> String {
-        let name = match algorithm {
-            Algorithm::Md5 => "MD5",
-            Algorithm::Md5Sess => "MD5-sess",
-            Algorithm::Sha256 => "SHA-256",
-            Algorithm::Sha256Sess => "SHA-256-sess",
-        };
         format!(
-            "Digest realm=\"{}\", qop=\"auth\", algorithm={name}, nonce=\"{}\"",
+            "Digest realm=\"{}\", qop=\"auth\", algorithm={}, nonce=\"{}\"",
             self.realm,
+            algorithm.name(),
             self.issue_nonce()
         )
     }
@@ -132,12 +137,12 @@ impl DigestAuthenticator {
 
 impl Authenticator for DigestAuthenticator {
     fn mechanism(&self) -> Mechanism {
-        crate::mechanism()
+        mechanism()
     }
 
     fn verify(&self, presented: &Presented) -> Result<Verified, AuthenticateError> {
         authenticate::account::user_claim(presented, &self.mechanism())?;
-        let list = presented.proof(evidence::DIGEST_RESPONSE).ok_or_else(|| {
+        let list = presented.proof(DIGEST_RESPONSE).ok_or_else(|| {
             AuthenticateError::new(format!(
                 "no '{DIGEST_RESPONSE}' proof was presented with the username '{}'",
                 presented.value
@@ -192,6 +197,7 @@ mod tests {
     use super::*;
     use authenticate::mechanism;
     use authenticate::store::SHA_256;
+    use std::assert_matches;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicI64, Ordering};
 
@@ -211,12 +217,13 @@ mod tests {
 
     /// The client's half: answer a nonce with a password, as a browser does.
     fn answer(algorithm: &str, nonce: &str, nc: &str, password: &str, method: &str) -> String {
-        let hash = Algorithm::named(algorithm).expect("known");
+        let hash = Algorithm::named(algorithm).expect("the test's algorithm should be known");
         let blank = format!(
             "username=\"alice\", realm=\"{REALM}\", nonce=\"{nonce}\", uri=\"/in/orders\", \
              algorithm={algorithm}, qop=auth, nc={nc}, cnonce=\"0a4f113b\""
         );
-        let read = Response::parse(&format!("{blank}, response=\"\"")).expect("read");
+        let read = Response::parse(&format!("{blank}, response=\"\""))
+            .expect("the client's list should read");
         let response = read.expected(&hash.ha1("alice", REALM, password), method);
         format!("{blank}, response=\"{response}\"")
     }
@@ -224,7 +231,7 @@ mod tests {
     fn claim(list: &str) -> Presented {
         Presented::passed(mechanism::username(), "alice")
             .with_evidence(HTTP_METHOD, "POST")
-            .with_proof(evidence::DIGEST_RESPONSE, list)
+            .with_proof(DIGEST_RESPONSE, list)
     }
 
     #[test]
@@ -234,13 +241,15 @@ mod tests {
             let nonce = verifier.issue_nonce();
             let list = answer(algorithm, &nonce, "00000001", "pencil", "POST");
             assert_eq!(
-                verifier.verify(&claim(&list)).expect("verified"),
+                verifier
+                    .verify(&claim(&list))
+                    .expect("the claim should be checked"),
                 Verified::Proven,
                 "{algorithm}"
             );
         }
         assert_eq!(verifier.mechanism().name(), "digest");
-        assert!(verifier.store().ha1("alice", REALM, SHA_256).is_some());
+        assert_matches!(verifier.store().ha1("alice", REALM, SHA_256), Some(_));
     }
 
     #[test]
@@ -249,26 +258,34 @@ mod tests {
         let nonce = verifier.issue_nonce();
         let wrong = answer("SHA-256", &nonce, "00000001", "pen", "POST");
         assert_eq!(
-            verifier.verify(&claim(&wrong)).expect("verified"),
+            verifier
+                .verify(&claim(&wrong))
+                .expect("the claim should be checked"),
             Verified::Refused
         );
         // The response was hashed for GET and the request is a POST.
         let get = answer("SHA-256", &nonce, "00000001", "pencil", "GET");
         assert_eq!(
-            verifier.verify(&claim(&get)).expect("verified"),
+            verifier
+                .verify(&claim(&get))
+                .expect("the claim should be checked"),
             Verified::Refused
         );
         let unknown = Presented::passed(mechanism::username(), "mallory")
             .with_evidence(HTTP_METHOD, "POST")
-            .with_proof(evidence::DIGEST_RESPONSE, wrong.replace("alice", "mallory"));
+            .with_proof(DIGEST_RESPONSE, wrong.replace("alice", "mallory"));
         assert_eq!(
-            verifier.verify(&unknown).expect("verified"),
+            verifier
+                .verify(&unknown)
+                .expect("the claim should be checked"),
             Verified::Refused
         );
         // A refused response spent nothing: the right one still counts as 1.
         let right = answer("SHA-256", &nonce, "00000001", "pencil", "POST");
         assert_eq!(
-            verifier.verify(&claim(&right)).expect("verified"),
+            verifier
+                .verify(&claim(&right))
+                .expect("the claim should be checked"),
             Verified::Proven
         );
     }
@@ -283,22 +300,30 @@ mod tests {
         let nonce = verifier.issue_nonce();
         let first = answer("SHA-256", &nonce, "00000001", "pencil", "POST");
         assert_eq!(
-            verifier.verify(&claim(&first)).expect("verified"),
+            verifier
+                .verify(&claim(&first))
+                .expect("the claim should be checked"),
             Verified::Proven
         );
-        let replay = verifier.verify(&claim(&first)).expect_err("replay");
+        let replay = verifier
+            .verify(&claim(&first))
+            .expect_err("a response spent once should be refused as a replay");
         assert!(replay.message.contains("a replay"), "{}", replay.message);
 
         time.fetch_add(61, Ordering::SeqCst);
         let late = answer("SHA-256", &nonce, "00000002", "pencil", "POST");
-        let stale = verifier.verify(&claim(&late)).expect_err("stale");
+        let stale = verifier
+            .verify(&claim(&late))
+            .expect_err("a response over a stale nonce should be refused");
         assert!(stale.message.contains("stale"), "{}", stale.message);
     }
 
     #[test]
     fn a_nonce_this_node_did_not_issue_is_refused() {
         let list = answer("SHA-256", "5ccc069c403ebaf9", "00000001", "pencil", "POST");
-        let failure = verifier().verify(&claim(&list)).expect_err("refused");
+        let failure = verifier()
+            .verify(&claim(&list))
+            .expect_err("the claim should be refused");
         assert!(
             failure.message.contains("not one this node issued"),
             "{}",
@@ -313,7 +338,9 @@ mod tests {
         let list = answer("SHA-256", &nonce, "00000001", "pencil", "POST");
 
         let elsewhere = claim(&list).with_evidence(HTTP_URI, "/in/invoices");
-        let failure = verifier.verify(&elsewhere).expect_err("refused");
+        let failure = verifier
+            .verify(&elsewhere)
+            .expect_err("the claim should be refused");
         assert!(
             failure.message.contains("'/in/invoices'"),
             "{}",
@@ -322,8 +349,10 @@ mod tests {
 
         let bob = Presented::passed(mechanism::username(), "bob")
             .with_evidence(HTTP_METHOD, "POST")
-            .with_proof(evidence::DIGEST_RESPONSE, list.as_str());
-        let failure = verifier.verify(&bob).expect_err("refused");
+            .with_proof(DIGEST_RESPONSE, list.as_str());
+        let failure = verifier
+            .verify(&bob)
+            .expect_err("the claim should be refused");
         assert!(
             failure.message.contains("names 'bob'"),
             "{}",
@@ -331,24 +360,30 @@ mod tests {
         );
 
         let other = list.replace("realm=\"xmip\"", "realm=\"other\"");
-        let failure = verifier.verify(&claim(&other)).expect_err("refused");
+        let failure = verifier
+            .verify(&claim(&other))
+            .expect_err("the claim should be refused");
         assert!(failure.message.contains("'other'"), "{}", failure.message);
 
         // Nothing above spent the count; with the right target it proves.
         let here = claim(&list).with_evidence(HTTP_URI, "/in/orders");
-        assert_eq!(verifier.verify(&here).expect("verified"), Verified::Proven);
+        assert_eq!(
+            verifier.verify(&here).expect("the claim should be checked"),
+            Verified::Proven
+        );
     }
 
     #[test]
     fn the_method_comes_from_evidence_or_configuration_and_is_asked_for_by_name() {
         let bare = |list: &str| {
-            Presented::passed(mechanism::username(), "alice")
-                .with_proof(evidence::DIGEST_RESPONSE, list)
+            Presented::passed(mechanism::username(), "alice").with_proof(DIGEST_RESPONSE, list)
         };
         let verifier = verifier();
         let nonce = verifier.issue_nonce();
         let list = answer("MD5", &nonce, "00000001", "pencil", "PUT");
-        let failure = verifier.verify(&bare(&list)).expect_err("refused");
+        let failure = verifier
+            .verify(&bare(&list))
+            .expect_err("the claim should be refused");
         assert!(
             failure.message.contains("'http.method'"),
             "{}",
@@ -359,7 +394,9 @@ mod tests {
         let nonce = configured.issue_nonce();
         let list = answer("MD5", &nonce, "00000001", "pencil", "PUT");
         assert_eq!(
-            configured.verify(&bare(&list)).expect("verified"),
+            configured
+                .verify(&bare(&list))
+                .expect("the claim should be checked"),
             Verified::Proven
         );
     }
@@ -367,14 +404,18 @@ mod tests {
     #[test]
     fn a_missing_proof_and_another_mechanism_are_refused_by_name() {
         let bare = Presented::passed(mechanism::username(), "alice");
-        let failure = verifier().verify(&bare).expect_err("refused");
+        let failure = verifier()
+            .verify(&bare)
+            .expect_err("the claim should be refused");
         assert!(
             failure.message.contains("'digest.response' proof"),
             "{}",
             failure.message
         );
         let key = Presented::passed(mechanism::api_key(), "k-1").with_proof("api-key", "s");
-        let failure = verifier().verify(&key).expect_err("refused");
+        let failure = verifier()
+            .verify(&key)
+            .expect_err("the claim should be refused");
         assert!(failure.message.contains("'api-key'"), "{}", failure.message);
     }
 
@@ -386,10 +427,12 @@ mod tests {
         let nonce = challenge
             .rsplit_once("nonce=\"")
             .map(|(_, rest)| rest.trim_end_matches('"'))
-            .expect("a nonce");
+            .expect("the challenge should carry a nonce");
         let list = answer("SHA-256", nonce, "00000001", "pencil", "POST");
         assert_eq!(
-            verifier.verify(&claim(&list)).expect("verified"),
+            verifier
+                .verify(&claim(&list))
+                .expect("the claim should be checked"),
             Verified::Proven
         );
         assert_eq!(verifier.realm(), REALM);
